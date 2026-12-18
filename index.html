@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>ગુજરાત TET-1 મોક ટેસ્ટ પોર્ટલ — પ્રો એડિશન (AI + Admin)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Gujarati:wght@400;600;700;800&display=swap" rel="stylesheet" />
   <style>
     /* =========================================================================
        100% OFFLINE EMBEDDED MODERN EDTECH CSS (ZERO EXTERNAL CDNs)
@@ -33,9 +36,9 @@
     }
 
     body.dark {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --surface-alt: #0f172a;
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-alt: #1e293b;
       --text: #f1f5f9;
       --text-muted: #94a3b8;
       --border: #334155;
@@ -51,7 +54,7 @@
       --warning-bg: #451a03;
       --purple: #a78bfa;
       --purple-bg: #2e1065;
-      --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      --shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
     }
 
     body.large-font { --font-scale: 1.13; }
@@ -848,12 +851,22 @@
           announcement: '🎉 સ્વાગત છે! રોજ ઓછામાં ઓછી ૧ મોક ટેસ્ટ આપો અને નબળા ટોપિક્સ પરથી AI ટેસ્ટ બનાવી પ્રેક્ટિસ કરો.',
           sheetUrl: '',
           geminiApiKey: '',
-          geminiModel: 'gemini-2.5-flash',
+          geminiModel: 'gemini-2.5-flash-lite',
+          geminiCustomModel: '',
           allowUsersAi: true,
-          darkMode: false,
+          darkMode: true,
           largeFont: false
         }
       };
+    }
+
+    // Helper: Always returns clean active Gemini Model ID (strips leading "models/")
+    function getActiveGeminiModel(overrideSelectVal, overrideCustomVal) {
+      const sel = (overrideSelectVal !== undefined ? overrideSelectVal : portal.settings.geminiModel) || 'gemini-2.5-flash-lite';
+      const cust = (overrideCustomVal !== undefined ? overrideCustomVal : portal.settings.geminiCustomModel) || '';
+      const raw = (sel === 'custom' || cust.trim() !== '') ? cust : sel;
+      const clean = String(raw || '').trim().replace(/^models\//i, '');
+      return clean || 'gemini-2.5-flash-lite';
     }
 
     let portal = loadPortal();
@@ -919,7 +932,11 @@
       // Login form error
       loginError: '',
       showLoginPass: false,
-      showApiKey: false
+      showApiKey: false,
+      // Gemini AI live model loader & test status
+      loadedModels: [],
+      loadedModelsMsg: '',
+      apiTestStatus: null // { ok: boolean, msg: string, suggestedModel: string|null }
     };
 
     let timerHandle = null;
@@ -1127,8 +1144,8 @@
 
     async function callGeminiForQuestions({ topicsText, subjectKeys, count, difficulty, titlePrefix }) {
       const apiKey = portal.settings.geminiApiKey.trim();
-      const model = portal.settings.geminiModel || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const model = getActiveGeminiModel();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       const subjectNames = subjectKeys.map(k => `${k} (${getSecInfo(k).name})`).join(', ');
       const prompt = `તમે ગુજરાત TET-1 (ધોરણ ૧ થી ૫, SEB ગાંધીનગર અને GCERT આધારિત) પરીક્ષાના નિષ્ણાત પેપર સેટર છો.
@@ -1194,7 +1211,7 @@ JSON ફોર્મેટ:
         savePortal();
 
         closeModal('ai-loading-modal');
-        showToast(`✅ ${questions.length} નવા પ્રશ્નો સાથે "${newAiTest.title}" તૈયાર છે!`);
+        showToast(`✨ ${questions.length} નવા પ્રશ્નો સાથે AI ટેસ્ટ તૈયાર છે!`);
         launchTestSession({
           testId: newAiTest.id,
           testTitle: newAiTest.title,
@@ -1203,10 +1220,7 @@ JSON ફોર્મેટ:
         });
       } catch (err) {
         closeModal('ai-loading-modal');
-        let msg = err.message || 'અજ્ઞાત ભૂલ';
-        if (/API_KEY_INVALID|API key not valid/i.test(msg)) msg = 'તમારી Gemini API Key ખોટી છે. Admin Settings માં જઈને સાચી Key નાખો.';
-        else if (/429|quota|RESOURCE_EXHAUSTED/i.test(msg)) msg = 'API ની મફત લિમિટ (Quota) પૂરી થઈ ગઈ છે. ૧ મિનિટ પછી ફરી પ્રયત્ન કરો.';
-        showToast('❌ AI ભૂલ: ' + msg);
+        showToast('❌ AI ટેસ્ટ બનાવવામાં ભૂલ: ' + (err.message || 'નેટવર્ક અથવા API ભૂલ'));
       }
     }
 
@@ -1215,83 +1229,169 @@ JSON ફોર્મેટ:
       const att = getUData().history.find(h => h.attemptId === attemptId);
       if (!att) return;
 
-      const topicMap = {};
-      att.questionLogs.forEach(q => {
-        if (!topicMap[q.topic]) topicMap[q.topic] = { topic: q.topic, subjectKey: q.subjectKey, total: 0, cor: 0 };
-        topicMap[q.topic].total++;
-        if (q.status === 'Right') topicMap[q.topic].cor++;
-      });
-      const weakMed = Object.values(topicMap).filter(t => (t.cor / t.total) * 100 < 75);
-      const topicsStr = weakMed.length > 0
-        ? weakMed.map(t => `${getSecInfo(t.subjectKey).shortName}: ${t.topic}`).join(', ')
-        : 'બધા વિષયોના અઘરા PYQ ટોપિક્સ';
+      const weakLogs = att.questionLogs.filter(q => q.status !== 'Right');
+      const topicList = [...new Set(weakLogs.map(q => `${q.subjectName}: ${q.topic}`))];
+      const subKeys = [...new Set(weakLogs.map(q => q.subjectKey))];
 
-      document.getElementById('ai-target-topics').value = topicsStr;
+      ui.pendingTargetSubjects = subKeys.length > 0 ? subKeys : SECTIONS.map(s => s.key);
+      const ta = document.getElementById('ai-target-topics');
+      if (ta) {
+        ta.value = topicList.length > 0
+          ? topicList.join(', ')
+          : 'બધા વિષયોના અઘરા PYQ-લેવલ પ્રશ્નો';
+      }
       openModal('ai-target-modal');
     }
 
-    function runTargetedAiGeneration() {
-      const topicsText = document.getElementById('ai-target-topics').value.trim();
-      const count = Number(document.getElementById('ai-target-count').value) || 15;
-      const difficulty = document.getElementById('ai-target-diff').value;
+    async function runTargetedAiGeneration() {
+      if (!checkAiReadyOrWarn()) return;
+      const topicsText = (document.getElementById('ai-target-topics')?.value || '').trim();
+      const count = Number(document.getElementById('ai-target-count')?.value) || 15;
+      const difficulty = document.getElementById('ai-target-diff')?.value || 'મધ્યમ (PYQ લેવલ)';
+      const subjectKeys = (ui.pendingTargetSubjects && ui.pendingTargetSubjects.length > 0)
+        ? ui.pendingTargetSubjects
+        : SECTIONS.map(s => s.key);
+
       closeModal('ai-target-modal');
-      callGeminiForQuestions({
+      await callGeminiForQuestions({
         topicsText,
-        subjectKeys: SECTIONS.map(s => s.key),
+        subjectKeys,
         count,
         difficulty,
-        titlePrefix: '🎯 AI ટાર્ગેટેડ ટેસ્ટ'
+        titlePrefix: 'AI ટાર્ગેટેડ ટેસ્ટ'
       });
     }
 
-    function runDashboardCustomAi() {
+    async function runDashboardCustomAi() {
       if (!checkAiReadyOrWarn()) return;
-      const subVal = document.getElementById('ai-dash-subject').value;
-      const topicVal = document.getElementById('ai-dash-topic').value.trim();
-      const diffVal = document.getElementById('ai-dash-diff').value;
-      const countVal = Number(document.getElementById('ai-dash-count').value) || 10;
+      const subVal = document.getElementById('ai-dash-subject')?.value || 'all';
+      const topicVal = (document.getElementById('ai-dash-topic')?.value || '').trim();
+      const diffVal = document.getElementById('ai-dash-diff')?.value || 'મધ્યમ (PYQ લેવલ)';
+      const countVal = Number(document.getElementById('ai-dash-count')?.value) || 10;
 
       const subjectKeys = subVal === 'all' ? SECTIONS.map(s => s.key) : [subVal];
-      const prefix = subVal === 'all' ? '🤖 AI ફુલ મિક્સ ટેસ્ટ' : `🤖 AI ${getSecInfo(subVal).shortName} ટેસ્ટ`;
-      callGeminiForQuestions({
-        topicsText: topicVal || 'TET-1 ઓફિશિયલ બ્લુપ્રિન્ટ મુજબ મહત્વના PYQ ટોપિક્સ',
+      const titlePrefix = subVal === 'all' ? 'AI ફુલ ટેસ્ટ' : `AI ${getSecInfo(subVal).shortName} ટેસ્ટ`;
+
+      await callGeminiForQuestions({
+        topicsText: topicVal,
         subjectKeys,
         count: countVal,
         difficulty: diffVal,
-        titlePrefix: prefix
+        titlePrefix
       });
     }
 
-    function deleteAiTest(aiTestId) {
-      askConfirm('AI ટેસ્ટ કાઢી નાખો?', 'શું તમે આ સેવ થયેલી AI ટેસ્ટ કાઢી નાખવા માંગો છો?', () => {
+    function deleteAiTest(testId) {
+      askConfirm('AI ટેસ્ટ કાઢી નાખો?', 'શું તમે આ સેવ થયેલી AI ટેસ્ટને કાયમી કાઢી નાખવા માંગો છો?', () => {
         const uData = getUData();
-        uData.aiTests = (uData.aiTests || []).filter(t => t.id !== aiTestId);
+        uData.aiTests = (uData.aiTests || []).filter(t => t.id !== testId);
         savePortal();
         render();
         showToast('AI ટેસ્ટ કાઢી નાખવામાં આવી.');
       });
     }
 
-    async function testGeminiApiKey() {
-      const key = document.getElementById('admin-ai-key').value.trim();
-      const model = document.getElementById('admin-ai-model').value;
+    async function autoLoadGeminiModels() {
+      const keyEl = document.getElementById('admin-ai-key');
+      const key = (keyEl ? keyEl.value : portal.settings.geminiApiKey || '').trim();
       if (!key) { showToast('પહેલા Gemini API Key દાખલ કરો.'); return; }
       if (!navigator.onLine) { showToast('તમે અત્યારે ઓફલાઈન છો.'); return; }
-      showToast('🔌 Gemini API કનેક્શન ચેક થઈ રહ્યું છે...');
+
+      portal.settings.geminiApiKey = key;
+      savePortal();
+      showToast('🔄 ઉપલબ્ધ Gemini મોડેલ્સ લોડ થઈ રહ્યા છે...');
       try {
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
+
+        const models = (data.models || [])
+          .filter(m => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent') && /gemini/i.test(m.name || ''))
+          .map(m => ({
+            id: String(m.name).replace(/^models\//i, ''),
+            label: m.displayName || String(m.name).replace(/^models\//i, '')
+          }));
+
+        if (models.length === 0) {
+          showToast('આ API Key માટે કોઈ Gemini generateContent મોડેલ મળ્યું નથી.');
+          return;
+        }
+
+        ui.loadedModels = models;
+        ui.loadedModelsMsg = `✅ ${models.length} લાઈવ મોડેલ્સ લોડ થયા!`;
+
+        const curModel = getActiveGeminiModel();
+        if (!models.some(m => m.id === curModel)) {
+          const best = models.find(m => /flash-lite/i.test(m.id)) || models.find(m => /flash/i.test(m.id)) || models[0];
+          portal.settings.geminiModel = best.id;
+          portal.settings.geminiCustomModel = '';
+          savePortal();
+        }
+        showToast(`✅ ${models.length} ઉપલબ્ધ મોડેલ્સ સફળતાપૂર્વક લોડ થઈ ગયા!`);
+        render();
+      } catch (e) {
+        showToast('❌ મોડેલ લોડ કરવામાં ભૂલ: ' + (e.message || 'નેટવર્ક ભૂલ'));
+      }
+    }
+
+    async function testGeminiApiKey(overrideModel) {
+      const keyEl = document.getElementById('admin-ai-key');
+      const selEl = document.getElementById('admin-ai-model');
+      const custEl = document.getElementById('admin-ai-custom-model');
+      const key = (keyEl ? keyEl.value : portal.settings.geminiApiKey || '').trim();
+      const model = overrideModel
+        ? String(overrideModel).trim().replace(/^models\//i, '')
+        : getActiveGeminiModel(selEl ? selEl.value : undefined, custEl ? custEl.value : undefined);
+
+      if (!key) { showToast('પહેલા Gemini API Key દાખલ કરો.'); return; }
+      if (!navigator.onLine) { showToast('તમે અત્યારે ઓફલાઈન છો.'); return; }
+
+      ui.apiTestStatus = { ok: null, msg: `🔌 મોડેલ "${model}" સાથે કનેક્શન ચેક થઈ રહ્યું છે...`, suggestedModel: null };
+      render();
+
+      try {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ contents: [{ parts: [{ text: 'Reply with OK' }] }] })
         });
-        if (res.ok) showToast('✅ કનેક્શન સફળ! તમારી Gemini API Key એકદમ બરાબર ચાલે છે.');
-        else {
-          const d = await res.json();
-          showToast('❌ કનેક્શન નિષ્ફળ: ' + (d?.error?.message || res.status));
+        const d = await res.json();
+        if (res.ok) {
+          portal.settings.geminiApiKey = key;
+          savePortal();
+          ui.apiTestStatus = {
+            ok: true,
+            msg: `✅ કનેક્શન સફળ! મોડેલ "${model}" એકદમ બરાબર ચાલે છે.`,
+            suggestedModel: null
+          };
+          showToast(`✅ કનેક્શન સફળ (${model})!`);
+        } else {
+          const errMsg = d?.error?.message || `HTTP Error ${res.status}`;
+          let suggested = null;
+          const matches = [...errMsg.matchAll(/models\/([a-zA-Z0-9._-]+)/g)].map(m => m[1]);
+          const alt = matches.find(m => m.toLowerCase() !== model.toLowerCase());
+          if (alt) suggested = alt;
+          ui.apiTestStatus = {
+            ok: false,
+            msg: `❌ કનેક્શન નિષ્ફળ (${model}): ${errMsg}`,
+            suggestedModel: suggested
+          };
         }
       } catch (e) {
-        showToast('❌ નેટવર્ક ભૂલ. ઇન્ટરનેટ ચેક કરો.');
+        ui.apiTestStatus = { ok: false, msg: '❌ નેટવર્ક ભૂલ. ઇન્ટરનેટ કનેક્શન ચેક કરો.', suggestedModel: null };
       }
+      render();
+    }
+
+    function applySuggestedModelAndRetest(suggestedModel) {
+      const clean = String(suggestedModel || '').trim().replace(/^models\//i, '');
+      if (!clean) return;
+      portal.settings.geminiModel = 'custom';
+      portal.settings.geminiCustomModel = clean;
+      savePortal();
+      showToast(`✨ મોડેલ "${clean}" સેટ કરાયું! ફરી ટેસ્ટ થઈ રહ્યું છે...`);
+      render();
+      testGeminiApiKey(clean);
     }
 
     // =========================================================================
@@ -1764,10 +1864,27 @@ ${sheetsXml}</Workbook>`;
       portal.settings.sheetUrl = document.getElementById('admin-set-sheet').value.trim();
       portal.settings.geminiApiKey = document.getElementById('admin-ai-key').value.trim();
       portal.settings.geminiModel = document.getElementById('admin-ai-model').value;
+      const customInp = document.getElementById('admin-ai-custom-model');
+      portal.settings.geminiCustomModel = customInp ? customInp.value.trim().replace(/^models\//i, '') : '';
       portal.settings.allowUsersAi = document.getElementById('admin-ai-allow').checked;
       savePortal();
-      showToast('✅ બધા સેટિંગ્સ અને AI કોન્ફિગરેશન સેવ થઈ ગયા!');
+      showToast(`✅ બધા સેટિંગ્સ સેવ થયા! સક્રિય AI મોડેલ: ${getActiveGeminiModel()}`);
       render();
+    }
+
+    function adminBulkImportQuestions() {
+      const ta = document.getElementById('adm-bulk-json');
+      if (!ta || !ta.value.trim()) { showToast('પહેલા JSON પ્રશ્નો પેસ્ટ કરો.'); return; }
+      try {
+        const qs = cleanAndParseAiJson(ta.value);
+        portal.adminQuestions = [...qs, ...portal.adminQuestions];
+        savePortal();
+        ta.value = '';
+        showToast(`✅ ${qs.length} પ્રશ્નો સફળતાપૂર્વક પ્રશ્ન બેંકમાં ઉમેરાયા!`);
+        render();
+      } catch (e) {
+        showToast('❌ JSON ફોર્મેટ ખોટું છે: ' + e.message);
+      }
     }
 
     function exportFullPortalBackup() {
@@ -2275,6 +2392,11 @@ ${sheetsXml}</Workbook>`;
 
       const filteredLogs = att.questionLogs.filter(q => ui.analysisFilter==='all' ? true : (ui.analysisFilter==='wrong'?q.status==='Wrong':(ui.analysisFilter==='right'?q.status==='Right':q.status==='Skipped')));
 
+      // Determine Next Test suggestion
+      let nextTestAction = { label: '➡️ આગળની ટેસ્ટ: રેન્ડમ મિક્સ (૩૦)', onclick: 'startRandomMixTest()' };
+      if (att.testId === 'test_1') nextTestAction = { label: '➡️ આગળની ટેસ્ટ: ટેસ્ટ #૨ શરૂ કરો', onclick: "startTestById('test_2','full')" };
+      else if (att.testId === 'test_2') nextTestAction = { label: '➡️ આગળની ટેસ્ટ: ટેસ્ટ #૩ શરૂ કરો', onclick: "startTestById('test_3','full')" };
+
       return `
         <div class="hero">
           <div class="row-between">
@@ -2300,10 +2422,11 @@ ${sheetsXml}</Workbook>`;
           ` : ''}
           <div class="grid-2">
             <button class="btn btn-danger" ${(att.wrong+att.skipped)===0?'disabled':''} onclick="retryWrongFromAttempt('${att.attemptId}')">🔄 ખોટા પ્રશ્નોની પુનઃ ટેસ્ટ (${att.wrong+att.skipped})</button>
-            <button class="btn btn-success" onclick="downloadExcelWorkbook([getUData().history.find(x=>x.attemptId==='${att.attemptId}')], 'TET1_Test')">📥 આ ટેસ્ટની Excel Sheet</button>
+            <button class="btn btn-primary" onclick="${nextTestAction.onclick}">${nextTestAction.label}</button>
           </div>
-          <div class="grid-2">
-            <button class="btn btn-purple btn-sm" onclick="syncAttemptToGoogleSheet('${att.attemptId}')">☁️ Google Sheet માં Sync</button>
+          <div class="grid-3">
+            <button class="btn btn-success btn-sm" onclick="downloadExcelWorkbook([getUData().history.find(x=>x.attemptId==='${att.attemptId}')], 'TET1_Test')">📥 આ ટેસ્ટની Excel Sheet</button>
+            <button class="btn btn-purple btn-sm" onclick="syncAttemptToGoogleSheet('${att.attemptId}')">☁️ Google Sheet Sync</button>
             <button class="btn btn-outline btn-sm" onclick="copyAiAnalysis('${att.attemptId}')">📋 એનાલિસિસ કોપી કરો</button>
           </div>
         </div>
@@ -2434,6 +2557,11 @@ ${sheetsXml}</Workbook>`;
               <button type="submit" class="btn btn-primary btn-block">💾 પ્રશ્ન સેવ કરો</button>
             </form>
           </div>
+          <div class="card">
+            <h3 style="margin:0 0 8px 0;">📥 બલ્ક JSON પ્રશ્ન ઇમ્પોર્ટ</h3>
+            <textarea id="adm-bulk-json" class="textarea mb-2" placeholder='[{"subjectKey":"cdp","topic":"પિયાજે","question":"...","options":["A","B","C","D"],"correctIndex":0,"solution":"..."}]'></textarea>
+            <button type="button" class="btn btn-soft btn-sm" onclick="adminBulkImportQuestions()">⚡ JSON પ્રશ્નો ઇમ્પોર્ટ કરો</button>
+          </div>
           <div class="fw-extra mb-2">📚 એડમિન દ્વારા ઉમેરેલા પ્રશ્નો (${portal.adminQuestions.length})</div>
           ${portal.adminQuestions.length === 0 ? `<div class="card stat-box text-muted">હજુ કોઈ કસ્ટમ પ્રશ્ન ઉમેર્યો નથી.</div>` : portal.adminQuestions.map(q => `
             <div class="card" style="margin-bottom:10px;">
@@ -2490,11 +2618,24 @@ ${sheetsXml}</Workbook>`;
           `).join('')}
         `;
       } else if (ui.adminTab === 'settings') {
+        const presetModels = [
+          { id: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite (ઝડપી અને મફત — Recommended)' },
+          { id: 'gemini-3.5-flash-lite', label: 'gemini-3.5-flash-lite (નવું Lite મોડેલ)' },
+          { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (ઉચ્ચ ગુણવત્તા)' },
+          { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash (સ્ટાન્ડર્ડ)' }
+        ];
+        const presetIds = new Set(presetModels.map(m => m.id));
+        const dynamicExtras = (ui.loadedModels || []).filter(m => !presetIds.has(m.id));
+        const activeModelNow = getActiveGeminiModel();
+
         content = `
           <form onsubmit="adminSaveSettings(event)" class="col">
             <!-- AI Generator Setup Card -->
             <div class="ai-card">
-              <h3 style="margin:0 0 6px 0;">🤖 AI ઓટો-ટેસ્ટ જનરેટર સેટઅપ (Gemini API)</h3>
+              <div class="row-between mb-2">
+                <h3 style="margin:0;">🤖 AI ઓટો-ટેસ્ટ જનરેટર સેટઅપ (Gemini API)</h3>
+                <span class="badge badge-purple">સક્રિય: ${escHtml(activeModelNow)}</span>
+              </div>
               <p class="text-xs text-muted" style="margin:0 0 12px 0;">
                 મફત Gemini API Key સેવ કર્યા પછી વેબસાઇટ આપમેળે નબળા ટોપિક્સ પરથી નવી TET-1 ટેસ્ટ બનાવી શકશે.
               </p>
@@ -2516,19 +2657,43 @@ ${sheetsXml}</Workbook>`;
                     <button type="button" class="input-eye" onclick="ui.showApiKey=!ui.showApiKey; render();">${ui.showApiKey?'🙈':'👁️'}</button>
                   </div>
                 </div>
-                <div class="grid-2">
-                  <div>
+
+                <div>
+                  <div class="row-between">
                     <label class="text-xs fw-bold">Gemini મોડેલ પસંદ કરો:</label>
-                    <select id="admin-ai-model" class="select mt-2">
-                      <option value="gemini-2.5-flash" ${portal.settings.geminiModel==='gemini-2.5-flash'?'selected':''}>gemini-2.5-flash (શ્રેષ્ઠ & ઝડપી)</option>
-                      <option value="gemini-2.0-flash" ${portal.settings.geminiModel==='gemini-2.0-flash'?'selected':''}>gemini-2.0-flash</option>
-                      <option value="gemini-1.5-flash" ${portal.settings.geminiModel==='gemini-1.5-flash'?'selected':''}>gemini-1.5-flash</option>
-                    </select>
+                    ${ui.loadedModelsMsg ? `<span class="badge badge-green">${escHtml(ui.loadedModelsMsg)}</span>` : ''}
                   </div>
-                  <div style="display:flex; align-items:flex-end;">
-                    <button type="button" class="btn btn-outline btn-block" onclick="testGeminiApiKey()">🔌 API કનેક્શન ટેસ્ટ કરો</button>
+                  <div class="row wrap mt-2">
+                    <select id="admin-ai-model" class="select" style="flex:1; min-width:220px;" onchange="portal.settings.geminiModel=this.value; if(this.value!=='custom'){ portal.settings.geminiCustomModel=''; } savePortal(); render();">
+                      ${presetModels.map(m => `<option value="${m.id}" ${portal.settings.geminiModel===m.id?'selected':''}>${m.label}</option>`).join('')}
+                      ${dynamicExtras.map(m => `<option value="${escHtml(m.id)}" ${portal.settings.geminiModel===m.id?'selected':''}>🌐 ${escHtml(m.id)} (${escHtml(m.label)})</option>`).join('')}
+                      <option value="custom" ${portal.settings.geminiModel==='custom'?'selected':''}>✏️ કસ્ટમ મોડેલ ID જાતે લખો...</option>
+                    </select>
+                    <button type="button" class="btn btn-soft btn-sm" onclick="autoLoadGeminiModels()">🔄 ઉપલબ્ધ મોડેલ ઓટો-લોડ કરો</button>
                   </div>
                 </div>
+
+                <div>
+                  <label class="text-xs fw-bold">કસ્ટમ મોડેલ ID (વૈકલ્પિક / ભવિષ્યના નવા મોડેલ માટે):</label>
+                  <input id="admin-ai-custom-model" class="input mt-2" type="text" value="${escHtml(portal.settings.geminiCustomModel || '')}" placeholder="દા.ત. gemini-3.5-flash-lite અથવા models/gemini-2.5-flash-lite" />
+                  <div class="text-xs text-muted mt-2">જો અહીં કોઈ મોડેલ ID લખશો તો તે સીધું જ વપરાશે (આગળનું "models/" આપમેળે દૂર થશે).</div>
+                </div>
+
+                <button type="button" class="btn btn-outline btn-block" onclick="testGeminiApiKey()">🔌 API કનેક્શન ટેસ્ટ કરો</button>
+
+                ${ui.apiTestStatus ? `
+                  <div style="padding:12px; border-radius:12px; border:1px solid ${ui.apiTestStatus.ok===true?'var(--success)':(ui.apiTestStatus.ok===false?'var(--danger)':'var(--accent)')}; background:${ui.apiTestStatus.ok===true?'var(--success-bg)':(ui.apiTestStatus.ok===false?'var(--danger-bg)':'var(--primary-light)')};">
+                    <div class="text-xs fw-bold" style="color:${ui.apiTestStatus.ok===true?'var(--success)':(ui.apiTestStatus.ok===false?'var(--danger)':'var(--primary)')}; word-break:break-word;">
+                      ${escHtml(ui.apiTestStatus.msg)}
+                    </div>
+                    ${ui.apiTestStatus.suggestedModel ? `
+                      <button type="button" class="btn btn-ai btn-sm mt-2" onclick="applySuggestedModelAndRetest('${escHtml(ui.apiTestStatus.suggestedModel)}')">
+                        ✨ સૂચવેલ મોડેલ (${escHtml(ui.apiTestStatus.suggestedModel)}) સેટ કરો અને ફરી ટેસ્ટ કરો
+                      </button>
+                    ` : ''}
+                  </div>
+                ` : ''}
+
                 <label class="row" style="cursor:pointer; padding:10px; background:var(--surface); border-radius:12px; border:1px solid var(--border);">
                   <input id="admin-ai-allow" type="checkbox" ${portal.settings.allowUsersAi?'checked':''} style="width:18px; height:18px;" />
                   <span class="text-sm fw-bold">નોર્મલ યુઝર્સને AI ટેસ્ટ જનરેટ કરવાની મંજૂરી આપો</span>
